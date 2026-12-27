@@ -8,7 +8,7 @@ Requires Android 8 or newer. If you have version 2.0, install the latest APK onc
 
 Use the Android keyboard to search. Tap a movie or select a show, season and episode. Tap Play once the video is ready.
 
-The PiP button opens picture-in-picture on supported devices. Settings includes playback speed, zoom, mute, automatic PiP when returning Home, and reload. Android must allow picture-in-picture for REA Stream.
+The PiP icon on the video player opens picture-in-picture on supported devices. Settings includes playback speed, zoom, mute, automatic PiP when returning Home, and reload. Android must allow picture-in-picture for REA Stream.
 
 ## Continue Watching
 

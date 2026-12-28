@@ -426,15 +426,18 @@ function library(){
  if(!saved.length){add(body,el('h2','','My List'));add(body,el('p','','Open a title and choose Add to My List.'));}
  add(body,el('h2','','Settings'));var s=add(body,el('div','preferences'));
  var next=load('next',1);pill(s,'Play Next Episode: '+(next===1?'On':'Off'),false,function(){store('next',next===1?2:1);remember();render();});
- var mode=load('playerMode','jw');
- pill(s,'Player · '+(mode==='standard'?'Standard':'JW'),false,function(){
-  store('playerMode',mode==='standard'?'jw':'standard');remember();render();
+ var mode=preference();
+ pill(s,'Player · '+playerName(mode),false,function(){
+  store('playerChoice',mode==='auto'?'jw':mode==='jw'?'standard':'auto');remember();render();
  });
  pill(s,'Clear catalog cache',false,function(){tip(clearCache()?'Catalog cache cleared':'Memory cache cleared');});
  pill(s,'Clear Continue Watching',false,function(){
   decide('Library','Clear Continue Watching?','This removes saved positions on this TV. My List will stay intact.',
   [['Cancel',function(){}],['Clear history',function(){store('watch',{});spots={};render();tip('Continue Watching cleared');}]],0,null);
  });
+ if(mode==='auto'){
+  add(body,el('p','','Auto starts movies with '+playerName(fastest('movie'))+' and shows with '+playerName(fastest('series'))+'. It switches once after 10 seconds without progress.'));
+ }
  var timing=load('startup',null);
  if(timing){
   var stat=add(body,el('p','', 'Last start  ·  '+timing.mode+'  ·  '+timing.setup+' ms setup  ·  '+(timing.elapsed/1000).toFixed(1)+' s to first progress report'));
@@ -602,7 +605,7 @@ function saveProgress(){
  if(now&&now.started&&!now.moved&&!now.paused&&now.pos>=1&&now.pos!==now.saved)note(now.pos);
 }
 window.addEventListener('pagehide',saveProgress);
-document.addEventListener('visibilitychange',function(){if(document.hidden){saveProgress();if(decision)decision.stop();}else if(sleepAt&&Date.now()>=sleepAt)expireSleep();else if(now&&now.frame)now.heard=Date.now();});
+document.addEventListener('visibilitychange',function(){if(document.hidden){saveProgress();if(decision)decision.stop();}else if(sleepAt&&Date.now()>=sleepAt)expireSleep();else if(now&&now.frame){now.heard=now.waitFrom=Date.now();now.interrupted=true;}});
 function nextPrompt(p,n){
  var caption='Season '+n.s+'   ·   Episode '+n.e;
  decide('Up next   ·   '+p.item.n,n.name||caption,n.name?caption:'Ready to play',
@@ -691,7 +694,7 @@ function tick(){
  elapsed.textContent=clock(t);total.textContent=now.len?clock(now.len):'--:--';
  progress.style.width=(now.len?Math.min(100,t*100/now.len):0)+'%';
  label.textContent=(now.p.s!=null?'Season '+now.p.s+'   ·   Episode '+now.p.e+'   ·   ':'')+
- (now.stuck?'Connection lost':now.target!=null?'Seeking':now.paused?'Paused':now.held?'Player paused':now.started?'Playing':'Loading…');
+ (now.stuck?'Connection lost':now.target!=null?'Seeking':now.paused?'Paused':now.held?'Player paused':now.timed?'Playing':'Loading '+playerName(now.mode)+'…');
 }
 function bar(index){
  if(!now||decision)return;
@@ -741,6 +744,53 @@ function commitSeek(){
 
 function forget(item){var w=load('watch',{});delete w[item.i];store('watch',w);}
 function play(item,s,e){open({v:'play',item:item,s:s,e:e});}
+var startLimit=10000;
+function preference(){
+ var pref=load('playerChoice','auto');
+ return pref==='standard'||pref==='jw'?pref:'auto';
+}
+function playerName(mode){return mode==='auto'?'Auto':mode==='standard'?'Standard':'JW';}
+function historyFor(kind){
+ var stats=load('starts-'+kind,{}),t=Date.now();
+ ['standard','jw'].forEach(function(key){
+  var sample=stats[key];
+  if(!sample||!(sample.score>0)||!(sample.at<=t&&t-sample.at<7*24*hour))delete stats[key];
+ });
+ return stats;
+}
+function fastest(kind){
+ var stats=historyFor(kind);
+ // Try an unmeasured player on a separate launch. Never run two streams.
+ if(!stats.standard&&!stats.jw)return load('playerMode',kind==='series'?'standard':'jw')==='standard'?'standard':'jw';
+ if(!stats.standard)return 'standard';
+ if(!stats.jw)return 'jw';
+ return stats.standard.score<stats.jw.score?'standard':'jw';
+}
+function recordStart(failed){
+ if(now.measured||now.interrupted||document.hidden)return;
+ now.measured=true;
+ var kind=now.p.item.t,stats=historyFor(kind),mode=now.mode,last=stats[mode],t=Date.now();
+ var ms=failed?startLimit*1.5:Math.max(1,t-now.frameAt);
+ var weight=failed?0.75:0.45;
+ stats[mode]={at:t,score:last?Math.round(last.score*(1-weight)+ms*weight):ms};
+ store('starts-'+kind,stats);
+}
+function startupWatch(){
+ if(!now||!now.frame||now.timed||now.moved||now.paused||now.target!=null||document.hidden||now.expired)return;
+ if(decision||document.documentElement.classList.contains('lent'))return;
+ if(Date.now()-now.waitFrom<startLimit)return;
+ now.expired=true;recordStart(true);
+ if(now.auto&&!now.switched){
+  var next=otherMode();
+  switchMode(true);
+  tip('Slow start  ·  Trying '+next);
+ }else{
+  now.slow=true;bar(-1);
+  tip('Still loading  ·  OK to try '+otherMode()+' or Back to exit');
+ }
+}
+setInterval(startupWatch,500);
+
 function videoId(item,record){
  var value=FIX[item.i]||item.mid||record&&record.mid;
  if(!value)FILMS.some(function(f){if(f.i===item.i){value=f.mid;return true;}});
@@ -769,7 +819,7 @@ function begin(p){
   var at=w&&w.s==p.s&&w.e==p.e?w.pos:0;
   m.moviedb_id=videoId(p.item,{mid:m.moviedb_id});
   now={p:p,meta:m,map:map,saved:0,moved:false,pos:at,len:w&&at?w.len:0,frame:null,paused:false,target:null,
-       mode:load('playerMode','jw')==='standard'?'standard':'jw'};
+       auto:preference()==='auto',mode:preference()==='auto'?fastest(p.item.t):preference()};
   now.next=series?nextOf(now):null;frame(at,requestedAt);
  }
  function failed(){if(id===ticket)loadError(p,'Check your connection and try again.');}
@@ -784,18 +834,21 @@ function begin(p){
  }else meta(p.item,start,failed);
 }
 function otherMode(){return now.mode==='jw'?'Standard':'JW';}
-function switchMode(){
+function switchMode(automatic){
  if(!now)return;
- var at=now.target==null?now.pos:now.target;
- now.mode=now.mode==='jw'?'standard':'jw';frame(at);
+ var at=now.target!=null?now.target:now.timed?now.pos:now.resumeAt;
+ now.mode=now.mode==='jw'?'standard':'jw';
+ frame(at,automatic===true?now.requestedAt:Date.now(),true);
 }
 function primaryText(){
  if(now.stuck||now.slow)return 'Try '+otherMode();
  if(!now.started)return 'Loading…';
  return now.paused||now.held?'▶  Resume':'Ⅱ  Pause';
 }
-function frame(at,requestedAt){
- now.requestedAt=requestedAt||Date.now();now.frameAt=Date.now();now.timed=false;
+function frame(at,requestedAt,switched){
+ now.switched=!!switched;now.resumeAt=at;now.waitFrom=Date.now();
+ now.interrupted=document.hidden;now.expired=now.measured=false;
+ now.requestedAt=requestedAt||Date.now();now.frameAt=Date.now();if(!switched)now.setupMs=now.frameAt-now.requestedAt;now.timed=false;
  clearTimeout(skip.t);now.moved=false;now.target=null;var p=now.p,m=now.meta,f=el('iframe');clearTimeout(lend.t);player.innerHTML='';now.pos=at;now.slow=false;now.paused=now.stuck=now.held=now.started=false;now.heard=Date.now();
  f.setAttribute('fetchpriority','high');f.setAttribute('allow','autoplay; fullscreen; encrypted-media');f.setAttribute('allowfullscreen','');
  f.src=VID+(p.item.t==='movie'?'/movie/'+m.moviedb_id:'/tv/'+m.moviedb_id+'/'+p.s+'/'+p.e)+'?primaryColor=ffffff&title=false&poster=false&'+(now.mode==='standard'?'player=default&autoplay=true':'player=jw&autoplay=false')+'&startAt='+Math.max(2,Math.floor(at));
@@ -856,25 +909,28 @@ function finish(){
 }
 // Some streams die just before the end, or partway, without saying so.
 setInterval(function(){
- if(!now||!now.frame||now.held||now.moved||now.target!=null||document.hidden)return;
+ if(!now||!now.frame||!now.timed||now.held||now.moved||now.target!=null||document.hidden)return;
  var quiet=Date.now()-now.heard;
- if(!now.started&&!now.slow&&quiet>=8000){
-  now.slow=true;bar(selection);if(!decision&&selection<=0)tip('Still loading  ·  OK to try '+otherMode()+' or wait');
- }
- if(now.started&&now.len-now.pos<=5&&quiet>12000)finish();
- else if(quiet>(now.started?25000:22000)&&!now.stuck){now.stuck=true;bar(-1);if(!decision&&selection<=0){tip('Waiting for playback  ·  OK to try '+otherMode()+' or Back to exit');clearTimeout(tip.t);}}
+ 
+ if(now.len-now.pos<=5&&quiet>12000)finish();
+ else if(quiet>25000&&!now.stuck){now.stuck=true;bar(-1);if(!decision&&selection<=0){tip('Waiting for playback  ·  OK to try '+otherMode()+' or Back to exit');clearTimeout(tip.t);}}
 },2000);
 window.addEventListener('message',function(ev){
  if(ev.origin!==VID||!now||!now.frame||ev.source!==now.frame.contentWindow||!ev.data||ev.data.type!=='PLAYER_EVENT')return;
  var d=ev.data.data||{},pos=Number(d.currentTime),len=Number(d.duration),p=now.p;window.reaLast=d;
  if(!(len>0)||!isFinite(len)||!isFinite(pos)||pos<0)return;
  if(p.item.t==='series'&&(d.season!=null&&d.season!=p.s||d.episode!=null&&d.episode!=p.e))return;
- if(!now.timed&&d.event==='timeupdate'&&pos>0){
-  now.timed=true;
-  store('startup',{mode:now.mode==='standard'?'Standard':'JW',elapsed:Date.now()-now.requestedAt,setup:now.frameAt-now.requestedAt});
+ if(!now.timed){
+  // Metadata, a seek acknowledgement and a frozen timestamp are not playback.
+  if(d.event!=='ended'&&pos+1<Math.min(now.resumeAt,len-2))return;
+
  }
- var changed=now.slow||now.stuck||now.held!==(d.event==='pause')||!now.started;
- now.len=len;now.pos=pos;now.heard=Date.now();now.held=d.event==='pause';if(now.stuck||now.slow){now.stuck=now.slow=false;tipBox.style.display='none';}
+ if(!now.timed&&d.event==='timeupdate'&&pos>Math.max(2,Math.floor(now.resumeAt))+0.01){
+  now.timed=true;recordStart(false);
+  store('startup',{mode:now.mode==='standard'?'Standard':'JW',elapsed:Date.now()-now.requestedAt,setup:now.setupMs});
+ }
+ var changed=(now.timed&&(now.slow||now.stuck))||now.held!==(d.event==='pause')||!now.started;
+ now.len=len;now.pos=pos;now.heard=Date.now();now.held=d.event==='pause';if((now.stuck||now.slow)&&now.timed){now.stuck=now.slow=false;tipBox.style.display='none';}
  now.started=true;if(!document.documentElement.classList.contains('lent')){if(changed)bar(selection);else tick();}
  if(d.event==='ended'&&pos>=len-5){
   finish();return;

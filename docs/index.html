@@ -436,7 +436,7 @@ function library(){
   [['Cancel',function(){}],['Clear history',function(){store('watch',{});spots={};render();tip('Continue Watching cleared');}]],0,null);
  });
  if(mode==='auto'){
-  add(body,el('p','','Auto starts movies with '+playerName(fastest('movie'))+' and shows with '+playerName(fastest('series'))+'. It switches once after 10 seconds without progress.'));
+  add(body,el('p','','Auto starts movies with '+playerName(fastest('movie'))+' and shows with '+playerName(fastest('series'))+'. If Standard stays paused, Auto tries JW with sound.'));
  }
  var timing=load('startup',null);
  if(timing){
@@ -753,6 +753,8 @@ function preference(){
 function playerName(mode){return mode==='auto'?'Auto':mode==='standard'?'Standard':'JW';}
 function historyFor(kind){
  var stats=load('starts-'+kind,{}),t=Date.now();
+ // The old Standard timing samples included muted playback.
+ if(stats.standard&&!stats.standard.soundRequested)delete stats.standard;
  ['standard','jw'].forEach(function(key){
   var sample=stats[key];
   if(!sample||!(sample.score>0)||!(sample.at<=t&&t-sample.at<7*24*hour))delete stats[key];
@@ -761,9 +763,10 @@ function historyFor(kind){
 }
 function fastest(kind){
  var stats=historyFor(kind);
- // Try an unmeasured player on a separate launch. Never run two streams.
- if(!stats.standard&&!stats.jw)return load('playerMode',kind==='series'?'standard':'jw')==='standard'?'standard':'jw';
- if(!stats.standard)return 'standard';
+ // Prefer JW until Standard has advanced with sound requested.
+ if(!stats.standard)return 'jw';
+ if(stats.standard.failed&&(!stats.jw||!stats.jw.failed))return 'jw';
+ if(stats.jw&&stats.jw.failed&&!stats.standard.failed)return 'standard';
  if(!stats.jw)return 'jw';
  return stats.standard.score<stats.jw.score?'standard':'jw';
 }
@@ -773,14 +776,19 @@ function recordStart(failed){
  var kind=now.p.item.t,stats=historyFor(kind),mode=now.mode,last=stats[mode],t=Date.now();
  var ms=failed?startLimit*1.5:Math.max(1,t-now.frameAt);
  var weight=failed?0.75:0.45;
- stats[mode]={at:t,score:last?Math.round(last.score*(1-weight)+ms*weight):ms};
+ stats[mode]={at:t,soundRequested:true,failed:failed,score:last?Math.round(last.score*(1-weight)+ms*weight):ms};
  store('starts-'+kind,stats);
 }
 function startupWatch(){
  if(!now||!now.frame||now.timed||now.moved||now.paused||now.target!=null||document.hidden||now.expired)return;
  if(decision||document.documentElement.classList.contains('lent'))return;
- if(Date.now()-now.waitFrom<startLimit)return;
+ var frozen=now.mode==='standard'&&now.waitingSince&&Date.now()-Math.max(now.waitFrom,now.waitingSince)>=3000;
+ if(!frozen&&Date.now()-now.waitFrom<startLimit)return;
  now.expired=true;recordStart(true);
+ if(now.auto&&now.autoStandard){
+  // Give JW one last attempt after an automatic Standard handoff fails.
+  switchMode(true);tip('Standard did not start  ·  Resuming with JW');return;
+ }
  if(now.auto&&!now.switched){
   var next=otherMode();
   switchMode(true);
@@ -839,7 +847,7 @@ function switchMode(automatic){
  if(!now)return;
  var at=now.target!=null?now.target:now.timed?now.pos:now.resumeAt;
  now.mode=now.mode==='jw'?'standard':'jw';
- frame(at,automatic===true?now.requestedAt:Date.now(),true);
+ frame(at,automatic===true?now.requestedAt:Date.now(),true,automatic===true);
 }
 function primaryText(){
  if(now.slow&&now.switched)return 'Retry '+playerName(now.mode);
@@ -847,13 +855,15 @@ function primaryText(){
  if(!now.started)return 'Loading…';
  return now.paused||now.held?'▶  Resume':'Ⅱ  Pause';
 }
-function frame(at,requestedAt,switched){
+function frame(at,requestedAt,switched,automatic){
+ now.autoStandard=!!automatic&&now.mode==='standard';now.waitingSince=0;
  now.switched=!!switched;now.resumeAt=at;now.waitFrom=Date.now();
  now.interrupted=document.hidden;now.expired=now.measured=false;
  now.requestedAt=requestedAt||Date.now();now.frameAt=Date.now();if(!switched)now.setupMs=now.frameAt-now.requestedAt;now.timed=false;
  clearTimeout(skip.t);now.moved=false;now.target=null;var p=now.p,m=now.meta,f=el('iframe');clearTimeout(lend.t);player.innerHTML='';now.pos=at;now.slow=false;now.paused=now.stuck=now.held=now.started=false;now.heard=Date.now();
  f.setAttribute('fetchpriority','high');f.setAttribute('allow','autoplay; fullscreen; encrypted-media');f.setAttribute('allowfullscreen','');
- f.src=VID+(p.item.t==='movie'?'/movie/'+m.moviedb_id:'/tv/'+m.moviedb_id+'/'+p.s+'/'+p.e)+'?primaryColor=ffffff&title=false&poster=false&'+(now.mode==='standard'?'player=default&autoplay=true':'player=jw&autoplay=false')+'&startAt='+Math.max(2,Math.floor(at));
+ // VidLink couples autoplay=true with mute on both players.
+ f.src=VID+(p.item.t==='movie'?'/movie/'+m.moviedb_id:'/tv/'+m.moviedb_id+'/'+p.s+'/'+p.e)+'?primaryColor=ffffff&title=false&poster=false&player='+(now.mode==='standard'?'default':'jw')+'&autoplay=false&startAt='+Math.max(2,Math.floor(at));
  f.tabIndex=-1;if(TV){f.style.pointerEvents='none';f.onload=focusRemote;}now.frame=f;add(player,f);add(player,el('div')).id='shield';cover();focusRemote();
  window.focus();tipBox.style.display='none';bar(-1);
 }
@@ -924,6 +934,7 @@ window.addEventListener('message',function(ev){
  if(p.item.t==='series'&&(d.season!=null&&d.season!=p.s||d.episode!=null&&d.episode!=p.e))return;
  if(!now.timed){
   // Metadata, a seek acknowledgement and a frozen timestamp are not playback.
+  if(now.mode==='standard'&&!now.waitingSince&&(d.event==='seeked'||d.event==='pause'))now.waitingSince=Date.now();
   if(d.event!=='ended'&&pos+1<Math.min(now.resumeAt,len-2))return;
 
  }
@@ -931,6 +942,7 @@ window.addEventListener('message',function(ev){
   now.timed=true;recordStart(false);
   store('startup',{mode:now.mode==='standard'?'Standard':'JW',elapsed:Date.now()-now.requestedAt,setup:now.setupMs});
  }
+ if(!now.timed&&now.mode==='standard'&&d.event!=='ended')return;
  var changed=(now.timed&&(now.slow||now.stuck))||now.held!==(d.event==='pause')||!now.started;
  now.len=len;now.pos=pos;now.heard=Date.now();now.held=d.event==='pause';if((now.stuck||now.slow)&&now.timed){now.stuck=now.slow=false;tipBox.style.display='none';}
  now.started=true;if(!document.documentElement.classList.contains('lent')){if(changed)bar(selection);else tick();}

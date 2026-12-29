@@ -590,6 +590,7 @@ function useSrc(item,s,e){
  now.mode='src';now.triedSrc=true;frame(at);
 }
 function srcCommand(action){
+ if(inSrc()&&(action==='mute'||action==='unmute'))now.soundPending=false;
  if(inSrc()&&now.frame)now.frame.contentWindow.postMessage({player:true,action:action},SRC);
 }
 function takeRemote(){
@@ -627,6 +628,8 @@ function srcEvent(d){
   if(!now.restoreSent){now.restoreSent=true;srcCommand('seek'+Math.floor(Math.min(now.resumeAt,len-2)));}
   if(Date.now()-now.frameAt<20000)return;
  }
+ // Only request sound once, after a real playing event. Later mute choices always win.
+ if(kind==='playing'&&now.soundPending&&!document.hidden)srcCommand('unmute');
  var old=now.held,first=!now.started;
  now.started=true;now.timed=true;now.heard=Date.now();now.len=len;now.pos=pos;
  if(kind!=='seeked')now.held=kind==='paused';
@@ -1020,7 +1023,7 @@ function frame(at,requestedAt,switched,automatic){
  clearTimeout(skip.t);now.moved=false;now.target=null;var p=now.p,m=now.meta,f=el('iframe');clearTimeout(lend.t);player.innerHTML='';now.pos=at;now.slow=false;now.paused=now.stuck=now.held=now.started=false;now.motionPos=null;now.motionAt=now.heard=Date.now();
  f.setAttribute('fetchpriority','high');f.setAttribute('allow','autoplay; fullscreen; encrypted-media');f.setAttribute('allowfullscreen','');
  if(inSrc()){
-  now.restoreSent=false;now.triedSrc=true;now.frame=f;f.title='VidSrc';
+  now.soundPending=true;now.restoreSent=false;now.triedSrc=true;now.frame=f;f.title='VidSrc';
   f.src=srcLink(p.item,p.s,p.e)+'?autoplay=1&autonext=0&startAt='+Math.max(0,Math.floor(at));
   f.onload=function(){if(inSrc()&&now.frame===f&&!now.started&&selection<0&&!now.borrowing)startSrc();};
   add(player,f);add(player,el('div')).id='shield';cover();bar(-1);
